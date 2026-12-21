@@ -1,6 +1,7 @@
 """Streaming CSV validation with a bounded diagnostic sample."""
 
 import csv
+from itertools import chain
 from dataclasses import dataclass, field
 
 
@@ -13,7 +14,32 @@ class Summary:
     omitted_errors: int = 0
 
 
-def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, on_error=None):
+def decode_utf8(stream):
+    """Yield lines from a binary file, reporting absolute zero-based byte offsets."""
+    offset = 0
+    for raw in stream:
+        try:
+            line = raw.decode("utf-8", errors="strict")
+            yield line.removeprefix("\ufeff") if offset == 0 else line
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Invalid UTF-8 at byte {offset + exc.start}") from exc
+        offset += len(raw)
+
+
+def _coerce(value, kind):
+    if not value.strip():
+        return None
+    if kind is bool:
+        options = {"true": True, "false": False, "1": True, "0": False}
+        normalized = value.strip().lower()
+        if normalized not in options:
+            raise ValueError("expected boolean")
+        return options[normalized]
+    return kind(value)
+
+
+def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, on_error=None,
+                  types=None, strict_header_order=False):
     """Yield valid dicts from a text stream opened with newline="".
 
     Pass a fresh Summary and read it after iteration. Each rule takes a cell
@@ -21,11 +47,21 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
     refer to the starting physical line, including the header on line one.
     Header errors stop iteration before data rows count. Use on_error for a
     complete stream of diagnostics, including those beyond max_errors.
+    With strict_header_order, declare all columns in required in order.
+    Rules receive raw strings before coercion. Blank typed cells become None.
+    For binary files pass decode_utf8(file) as the stream.
     """
     if type(max_errors) is not int or max_errors < 0:
         raise ValueError("max_errors must be a nonnegative integer")
     rules = dict(rules or {})
-    expected = set(required) | set(rules)
+    types = dict(types or {})
+    if any(kind not in (str, int, float, bool) for kind in types.values()):
+        raise ValueError("Supported types are str, int, float and bool")
+    columns = list(dict.fromkeys([*required, *rules, *types]))
+    expected = set(columns)
+    lines = iter(stream)
+    first = next(lines, None)
+    stream = () if first is None else chain([first.removeprefix("\ufeff")], lines)
     reader = csv.reader(stream, strict=True)
 
     def report(line, column, reason):
@@ -60,6 +96,10 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
     if missing or bad_header:
         return
 
+    if strict_header_order and header != columns:
+        report(1, None, f"expected header order {columns}")
+        return
+
     while True:
         line = reader.line_num + 1
         try:
@@ -83,6 +123,12 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
             reason = check(row[column])
             if reason is not None:
                 report(line, column, reason)
+                valid = False
+        for column, kind in types.items():
+            try:
+                row[column] = _coerce(row[column], kind)
+            except (ValueError, OverflowError):
+                report(line, column, f"expected {kind.__name__}")
                 valid = False
         if valid:
             summary.valid_rows += 1
