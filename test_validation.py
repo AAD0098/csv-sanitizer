@@ -24,6 +24,45 @@ class ValidationTests(unittest.TestCase):
                 self.assertEqual(summary.errors[0]["column"], "name")
                 self.assertEqual(summary.total_rows, 0)
 
+    def test_case_variants_are_distinct_by_default(self):
+        data = StringIO("Name,name\nAlice,Bob\n")
+        self.assertEqual(list(validate_rows(data, Summary())), [{"Name": "Alice", "name": "Bob"}])
+
+    def test_casefold_only_affects_duplicate_detection(self):
+        data = StringIO("Name,ID\nAlice,3\n")
+        rows = validate_rows(data, Summary(), ignore_header_case=True, strict_duplicates=True,
+                             required=["Name", "ID"], strict_header_order=True, types={"ID": int})
+        self.assertEqual(list(rows), [{"Name": "Alice", "ID": 3}])
+        summary = Summary()
+        rows = validate_rows(StringIO("Name\nAlice\n"), summary, ignore_header_case=True, required=["name"])
+        self.assertEqual(list(rows), [])
+        self.assertEqual(summary.errors[0]["reason"], "missing header")
+
+    def test_casefold_reports_all_collisions_before_strict_failure(self):
+        data = StringIO('\ufeff"Name",Straße,NAME,STRASSE,name\n1,2,3,4,5\n')
+        summary = Summary()
+        errors = []
+        rows = validate_rows(data, summary, ignore_header_case=True, strict_duplicates=True,
+                             max_errors=1, on_error=errors.append)
+        with self.assertRaisesRegex(ValueError, "Duplicate CSV headers"):
+            next(rows)
+        self.assertEqual(data.readline(), "1,2,3,4,5\n")
+        self.assertEqual(summary.total_rows, 0)
+        self.assertEqual(summary.errors, errors[:1])
+        self.assertEqual(summary.omitted_errors, 2)
+        self.assertEqual([e["column"] for e in errors], ["NAME", "STRASSE", "name"])
+        self.assertIn("'NAME' at column 3 conflicts with 'Name' at column 1", errors[0]["reason"])
+        self.assertIn("'Straße' at column 2", errors[1]["reason"])
+        self.assertIn("'Name' at column 1", errors[2]["reason"])
+
+    def test_strict_duplicates_is_independent_of_case_folding(self):
+        with self.assertRaisesRegex(ValueError, "column 2 conflicts with 'a' at column 1"):
+            list(validate_rows(StringIO("a,a\n"), Summary(), strict_duplicates=True, max_errors=0))
+        summary = Summary()
+        rows = validate_rows(StringIO("a,A\n1,2\n"), summary, ignore_header_case=True)
+        self.assertEqual(list(rows), [])
+        self.assertEqual(summary.errors[0]["column"], "A")
+
     def test_empty_input(self):
         summary = Summary()
         self.assertEqual(list(validate_rows(StringIO(""), summary)), [])
