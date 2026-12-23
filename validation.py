@@ -39,7 +39,8 @@ def _coerce(value, kind):
 
 
 def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, on_error=None,
-                  types=None, strict_header_order=False):
+                  types=None, strict_header_order=False,
+                  ignore_header_case=False, strict_duplicates=False):
     """Yield valid dicts from a text stream opened with newline="".
 
     Pass a fresh Summary and read it after iteration. Each rule takes a cell
@@ -48,6 +49,8 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
     Header errors stop iteration before data rows count. Use on_error for a
     complete stream of diagnostics, including those beyond max_errors.
     With strict_header_order, declare all columns in required in order.
+    ignore_header_case uses Unicode case folding for duplicate detection only.
+    strict_duplicates raises ValueError after reporting all duplicate headers.
     Rules receive raw strings before coercion. Blank typed cells become None.
     For binary files pass decode_utf8(file) as the stream.
     """
@@ -83,17 +86,32 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
             for name in sorted(expected):
                 report(1, name, "missing header")
         return
-    seen = set()
+    first_column = {}
     bad_header = False
-    for name in header:
-        if not name.strip() or name in seen:
+    first_duplicate = None
+    for position, name in enumerate(header, start=1):
+        if not name.strip():
             report(1, name, "blank or duplicate header")
             bad_header = True
-        seen.add(name)
-    missing = expected - seen
+            continue
+        key = name.casefold() if ignore_header_case else name
+        if key in first_column:
+            original = first_column[key]
+            reason = "blank or duplicate header"
+            if ignore_header_case or strict_duplicates:
+                reason = (f"duplicate header {name!r} at column {position} "
+                          f"conflicts with {header[original - 1]!r} at column {original}")
+            report(1, name, reason)
+            if first_duplicate is None:
+                first_duplicate = reason
+        else:
+            first_column[key] = position
+    missing = expected.difference(header)
     for name in sorted(missing):
         report(1, name, "missing header")
-    if missing or bad_header:
+    if first_duplicate and strict_duplicates:
+        raise ValueError(f"Duplicate CSV headers: {first_duplicate}")
+    if missing or bad_header or first_duplicate:
         return
 
     if strict_header_order and header != columns:
