@@ -5,6 +5,45 @@ from validation import Summary, validate_rows
 
 
 class ValidationTests(unittest.TestCase):
+    def test_row_limit_does_not_read_ahead(self):
+        source = StringIO('a,b\nbad\n"x\ny",2\nnext,3\n')
+        summary = Summary()
+        self.assertEqual(list(validate_rows(source, summary, max_rows=2)),
+                         [{"a": "x\ny", "b": "2"}])
+        self.assertEqual((summary.total_rows, summary.invalid_rows), (2, 1))
+        self.assertEqual(source.readline(), "next,3\n")
+        source = StringIO("a\n1\n")
+        self.assertEqual(list(validate_rows(source, Summary(), max_rows=0)), [])
+        self.assertEqual(source.readline(), "1\n")
+
+    def test_cell_limit_before_rules_and_types(self):
+        seen = []
+        errors = []
+        summary = Summary()
+        source = StringIO('a,b\n"x\ny",123\néé,02\n')
+        rows = validate_rows(source, summary, max_cell_length=2, max_errors=1,
+                             on_error=errors.append, rules={"a": seen.append}, types={"b": int})
+        self.assertEqual(list(rows), [{"a": "éé", "b": 2}])
+        self.assertEqual(seen, ["éé"])
+        self.assertEqual([(e["row"], e["column"]) for e in errors], [(2, "a"), (2, "b")])
+        self.assertEqual(summary.errors, errors[:1])
+        self.assertEqual((summary.invalid_rows, summary.omitted_errors), (1, 1))
+
+    def test_oversized_header_stops_before_data(self):
+        source = StringIO("long\nx\n")
+        summary = Summary()
+        self.assertEqual(list(validate_rows(source, summary, max_cell_length=0)), [])
+        self.assertIn("max_cell_length", summary.errors[0]["reason"])
+        self.assertEqual(source.readline(), "x\n")
+
+    def test_invalid_limits_before_reading(self):
+        for name in ("max_rows", "max_cell_length"):
+            for value in (-1, True, 1.5, "2"):
+                source = StringIO("a\n")
+                with self.subTest(name=name, value=value), self.assertRaisesRegex(ValueError, name):
+                    list(validate_rows(source, Summary(), **{name: value}))
+                self.assertEqual(source.tell(), 0)
+
     def test_lazy_mixed_rows(self):
         source = StringIO('name,age\n"A\nB",12\nC,no\nD,2\n')
         summary = Summary()
