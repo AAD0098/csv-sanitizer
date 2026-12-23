@@ -20,3 +20,18 @@ Row keys, required names, rules, types and header order still use exact spelling
 With either option enabled, each duplicate report identifies both spellings
 and their one-based column positions. Use `on_error` to receive every report
 even when `max_errors` limits the stored sample.
+
+## Input limits
+
+`validate_rows(stream, summary, max_rows=1000, max_cell_length=256)`
+reads at most 1000 data records, including invalid records. A quoted
+multiline record counts once. The next record stays unread. Zero reads
+only the header. Reaching the cap is a normal stop.
+
+The cell limit counts Unicode characters after CSV parsing. An oversized
+header stops validation. Oversized data fields invalidate the record
+before rules or type conversion, with diagnostics subject to `max_errors`.
+This limits what reaches downstream code. The CSV parser still allocates
+the current record and enforces its own field size limit.
+
+Both options accept nonnegative integers and default to `None` (no added limit).

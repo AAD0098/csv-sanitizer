@@ -40,7 +40,8 @@ def _coerce(value, kind):
 
 def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, on_error=None,
                   types=None, strict_header_order=False,
-                  ignore_header_case=False, strict_duplicates=False):
+                  ignore_header_case=False, strict_duplicates=False,
+                  max_rows=None, max_cell_length=None):
     """Yield valid dicts from a text stream opened with newline="".
 
     Pass a fresh Summary and read it after iteration. Each rule takes a cell
@@ -52,10 +53,15 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
     ignore_header_case uses Unicode case folding for duplicate detection only.
     strict_duplicates raises ValueError after reporting all duplicate headers.
     Rules receive raw strings before coercion. Blank typed cells become None.
+    max_rows caps data records read, including invalid ones. max_cell_length
+    limits decoded characters per field, including headers, after CSV parsing.
     For binary files pass decode_utf8(file) as the stream.
     """
     if type(max_errors) is not int or max_errors < 0:
         raise ValueError("max_errors must be a nonnegative integer")
+    for name, limit in (("max_rows", max_rows), ("max_cell_length", max_cell_length)):
+        if limit is not None and (type(limit) is not int or limit < 0):
+            raise ValueError(f"{name} must be a nonnegative integer or None")
     rules = dict(rules or {})
     types = dict(types or {})
     if any(kind not in (str, int, float, bool) for kind in types.values()):
@@ -85,6 +91,20 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
         if expected:
             for name in sorted(expected):
                 report(1, name, "missing header")
+        return
+
+    def oversized(cells, line, names=None):
+        if max_cell_length is None:
+            return False
+        found = False
+        for index, value in enumerate(cells):
+            if len(value) > max_cell_length:
+                column = names[index] if names is not None else None
+                report(line, column, f"field {index + 1} exceeds max_cell_length={max_cell_length}")
+                found = True
+        return found
+
+    if oversized(header, 1):
         return
     first_column = {}
     bad_header = False
@@ -118,7 +138,10 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
         report(1, None, f"expected header order {columns}")
         return
 
-    while True:
+    remaining = max_rows
+    while remaining is None or remaining > 0:
+        if remaining is not None:
+            remaining -= 1
         line = reader.line_num + 1
         try:
             cells = next(reader)
@@ -134,6 +157,9 @@ def validate_rows(stream, summary, *, required=(), rules=None, max_errors=100, o
         if len(cells) != len(header):
             summary.invalid_rows += 1
             report(line, None, f"expected {len(header)} cells, got {len(cells)}")
+            continue
+        if oversized(cells, line, header):
+            summary.invalid_rows += 1
             continue
         row = dict(zip(header, cells))
         valid = True
